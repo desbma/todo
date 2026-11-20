@@ -25,6 +25,7 @@ use super::{
     state::{App, MenuSource, MenuTask, TaskAction},
     update::{self, Effect, Msg},
 };
+use crate::today;
 
 const POLL_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -141,7 +142,7 @@ pub(crate) fn run(sources: Vec<MenuSource>, today: tasks::Date) -> anyhow::Resul
     // Load and sort tasks
     let mut tasks = load_all_tasks(&rc_sources)?;
     let all_plain: Vec<_> = tasks.iter().map(|mt| mt.task.clone()).collect();
-    tasks.sort_by(|a, b| b.task.cmp(&a.task, &all_plain));
+    tasks.sort_by(|a, b| b.task.cmp(&a.task, today, &all_plain));
 
     let mut app = App::new(tasks, today, multi_source);
 
@@ -223,7 +224,7 @@ fn run_loop(
                 update::handle_exe_changed(app);
                 Effect::None
             }
-            Msg::Tick => update::handle_tick(app),
+            Msg::Tick => update::handle_tick(app, today()),
         };
 
         match effect {
@@ -373,10 +374,7 @@ mod tests {
     use tasks::TodoFile;
 
     use super::*;
-
-    fn today() -> tasks::Date {
-        chrono::NaiveDate::from_ymd_opt(2026, 3, 18).unwrap()
-    }
+    use crate::menu::TEST_TODAY;
 
     /// Create a source and keep the temp files alive via returned handles
     fn make_source() -> (
@@ -406,7 +404,7 @@ mod tests {
                 source: Rc::clone(source),
             })
             .collect();
-        App::new(tasks, today(), false)
+        App::new(tasks, TEST_TODAY, false)
     }
 
     #[test]
@@ -508,8 +506,7 @@ mod tests {
         app.pending_reload_at = None;
 
         // Now a tick should NOT trigger a reload
-        app.today = chrono::Local::now().date_naive();
-        let effect = update::handle_tick(&mut app);
+        let effect = update::handle_tick(&mut app, TEST_TODAY);
         assert_eq!(effect, Effect::None);
         assert!(app.pending_reload_sources.is_empty());
     }

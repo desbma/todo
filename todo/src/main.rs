@@ -16,7 +16,7 @@ mod menu;
 use tasks::{CreationCompletion, Date, TodoFile};
 
 fn today() -> Date {
-    chrono::Local::now().date_naive()
+    jiff::ZonedDateTime::now().date()
 }
 
 fn print_styled_task(task: &tasks::Task, today: Date, all_tasks: &[tasks::Task]) {
@@ -169,7 +169,7 @@ fn main() -> anyhow::Result<()> {
                 .collect();
             log::trace!("{tasks:#?}");
             let tasks2 = tasks.clone();
-            tasks.sort_by(|a, b| b.cmp(a, &tasks2));
+            tasks.sort_by(|a, b| b.cmp(a, today, &tasks2));
             for task in &tasks {
                 print_styled_task(task, today, &tasks);
             }
@@ -197,7 +197,7 @@ fn main() -> anyhow::Result<()> {
             if let Some(task) = tasks
                 .iter()
                 .filter(|t| t.is_ready(today, &tasks))
-                .max_by(|a, b| a.cmp(b, &tasks))
+                .max_by(|a, b| a.cmp(b, today, &tasks))
             {
                 if simple {
                     println!(
@@ -226,7 +226,7 @@ fn main() -> anyhow::Result<()> {
                 .filter(|t| t.is_overdue(today) && t.is_ready(today, &tasks))
                 .collect();
             if !overdue_tasks.is_empty() {
-                overdue_tasks.sort_by(|a, b| b.cmp(a, &tasks));
+                overdue_tasks.sort_by(|a, b| b.cmp(a, today, &tasks));
                 let body = overdue_tasks
                     .iter()
                     .map(|t| t.text.as_str())
@@ -255,7 +255,7 @@ fn main() -> anyhow::Result<()> {
         }
         cl::Action::Report { days, files } => {
             let task_files = resolve_files(&files)?;
-            let date_limit = today - chrono::Duration::days(i64::try_from(days)?);
+            let date_limit = today.checked_sub(jiff::Span::new().try_days(days)?)?;
             let mut tasks: Vec<_> = task_files
                 .iter()
                 .flat_map(|tf| {

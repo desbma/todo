@@ -1,13 +1,13 @@
 //! Todo.txt task
 
 use std::{
-    cmp::Ordering,
+    cmp::{Ordering, Reverse},
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher as _},
     str::FromStr,
 };
 
-use chrono::Duration;
+use jiff::ToSpan as _;
 use nom::{
     IResult, Parser as _,
     branch::alt,
@@ -17,11 +17,7 @@ use nom::{
     sequence::{delimited, preceded, terminated},
 };
 
-pub type Date = chrono::naive::NaiveDate;
-
-fn today() -> Date {
-    chrono::Local::now().date_naive()
-}
+pub type Date = jiff::civil::Date;
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, strum::EnumString, strum::AsRefStr)]
 pub enum TagKind {
@@ -119,7 +115,7 @@ enum RecurrenceReference {
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct Recurrence {
-    delta: Duration,
+    days: i64,
     reference: RecurrenceReference,
 }
 
@@ -142,7 +138,7 @@ fn parse_recurrence(input: &str) -> IResult<&str, Recurrence> {
     map(
         (reference, val, days_per_unit),
         |(reference, val, days_per_unit)| Recurrence {
-            delta: Duration::days(val * days_per_unit),
+            days: val * days_per_unit,
             reference,
         },
     )
@@ -344,19 +340,19 @@ impl Task {
     #[must_use]
     pub fn threshold_date(&self) -> Option<Date> {
         self.attribute("t")
-            .and_then(|t| Date::parse_from_str(t, DATE_FORMAT).ok())
+            .and_then(|t| Date::strptime(DATE_FORMAT, t).ok())
     }
 
     #[must_use]
     pub fn due_date(&self) -> Option<Date> {
         self.attribute("due")
-            .and_then(|d| Date::parse_from_str(d, DATE_FORMAT).ok())
+            .and_then(|d| Date::strptime(DATE_FORMAT, d).ok())
     }
 
     #[must_use]
     pub fn started_date(&self) -> Option<Date> {
         self.attribute("started")
-            .and_then(|d| Date::parse_from_str(d, DATE_FORMAT).ok())
+            .and_then(|d| Date::strptime(DATE_FORMAT, d).ok())
     }
 
     #[must_use]
@@ -403,54 +399,42 @@ impl Task {
 
     #[must_use]
     pub fn recur(&self, today: Date) -> Option<Self> {
-        #[expect(clippy::return_and_then)]
-        self.recurrence().and_then(|r| {
-            // Update attributes
-            let mut attributes = self.attributes.clone();
-            #[expect(clippy::question_mark)]
-            if let Some(due) = self.due_date() {
-                // Update due
-                let ref_ = match r.reference {
-                    RecurrenceReference::Task => due,
-                    RecurrenceReference::Completed => today,
-                };
-                attributes.iter_mut().find(|a| a.0 == "due").unwrap().1 =
-                    (ref_ + r.delta).format(DATE_FORMAT).to_string();
+        let r = self.recurrence()?;
+        let due = self.due_date();
+        let threshold = self.threshold_date();
+        // Due date is the anchor, threshold only when there is no due date
+        let anchor = due.or(threshold)?;
+        let reference = match r.reference {
+            RecurrenceReference::Task => anchor,
+            RecurrenceReference::Completed => today,
+        };
+        // Shifting due and threshold together keeps the delta between them
+        let shift = (reference + r.days.days()) - anchor;
 
-                // Update threshold
-                if let Some(a) = attributes.iter_mut().find(|a| a.0 == "t") {
-                    let threshold = self.threshold_date().unwrap();
-                    // New threshold is new due date - delta betwwen old due and threshold
-                    a.1 = ((ref_ + r.delta) - (due - threshold))
-                        .format(DATE_FORMAT)
-                        .to_string();
+        // Update attributes
+        let mut attributes = self.attributes.clone();
+        for (key, date) in [("due", due), ("t", threshold)] {
+            if let Some(a) = attributes.iter_mut().find(|a| a.0 == key) {
+                match date {
+                    Some(date) => a.1 = (date + shift).strftime(DATE_FORMAT).to_string(),
+                    None => log::warn!("Keeping unparseable {key:?} date {:?} as is", a.1),
                 }
-            } else if let Some(threshold) = self.threshold_date() {
-                // Update threshold
-                let ref_ = match r.reference {
-                    RecurrenceReference::Task => threshold,
-                    RecurrenceReference::Completed => today,
-                };
-                attributes.iter_mut().find(|a| a.0 == "t").unwrap().1 =
-                    (ref_ + r.delta).format(DATE_FORMAT).to_string();
-            } else {
-                return None;
             }
+        }
 
-            // Remove started
-            attributes.retain(|a| a.0 != "started");
+        // Remove started
+        attributes.retain(|a| a.0 != "started");
 
-            // Update status
-            let status = CreationCompletion::Pending {
-                created: Some(today),
-            };
+        // Update status
+        let status = CreationCompletion::Pending {
+            created: Some(today),
+        };
 
-            Some(Self {
-                status,
-                attributes,
-                index: None,
-                ..self.clone()
-            })
+        Some(Self {
+            status,
+            attributes,
+            index: None,
+            ..self.clone()
         })
     }
 
@@ -473,7 +457,7 @@ impl Task {
     /// Set or update started attribute
     pub fn start(&mut self, today: Date) {
         // Add/update started attribute
-        let started_date = today.format(DATE_FORMAT).to_string();
+        let started_date = today.strftime(DATE_FORMAT).to_string();
         if let Some(started) = self.attributes.iter_mut().find(|a| a.0 == "started") {
             started.1 = started_date;
         } else {
@@ -484,7 +468,7 @@ impl Task {
     /// Compare tasks for sorting
     #[must_use]
     #[expect(clippy::cognitive_complexity, clippy::too_many_lines)]
-    pub fn cmp(&self, other: &Self, others: &[Self]) -> Ordering {
+    pub fn cmp(&self, other: &Self, today: Date, others: &[Self]) -> Ordering {
         // Completed is obviously less urgent than pending
         match (&self.status, &other.status) {
             (CreationCompletion::Completed { .. }, CreationCompletion::Pending { .. }) => {
@@ -499,31 +483,11 @@ impl Task {
         }
 
         // Before threshold is less urgent
-        let today = today();
-        let threshold_diff = self
-            .threshold_date()
-            .map(|t| today.signed_duration_since(t));
-        let other_threshold_diff = other
-            .threshold_date()
-            .map(|t| today.signed_duration_since(t));
-        match (threshold_diff, other_threshold_diff) {
-            (Some(d), Some(od)) if d < Duration::zero() && od >= Duration::zero() => {
-                log::trace!("before threshold: {self:?} < {other:?}");
-                return Ordering::Less;
-            }
-            (Some(d), Some(od)) if d >= Duration::zero() && od < Duration::zero() => {
-                log::trace!("before threshold: {self:?} > {other:?}");
-                return Ordering::Greater;
-            }
-            (Some(d), None) if d < Duration::zero() => {
-                log::trace!("before threshold: {self:?} < {other:?}");
-                return Ordering::Less;
-            }
-            (None, Some(od)) if od < Duration::zero() => {
-                log::trace!("before threshold: {self:?} > {other:?}");
-                return Ordering::Greater;
-            }
-            _ => (),
+        let before_threshold = |task: &Self| task.threshold_date().is_some_and(|t| today < t);
+        let threshold_cmp = before_threshold(other).cmp(&before_threshold(self));
+        if threshold_cmp != Ordering::Equal {
+            log::trace!("before threshold: {self:?} {threshold_cmp:?} {other:?}");
+            return threshold_cmp;
         }
 
         // Being blocked is less urgent that not being
@@ -542,27 +506,13 @@ impl Task {
         // Overdue
         let due = self.due_date();
         let other_due = other.due_date();
-        match (
-            self.is_overdue(today),
-            due,
-            other.is_overdue(today),
-            other_due,
-        ) {
-            (true, Some(d), true, Some(od)) if (d != od) => {
-                // Both overdue, compare due dates
-                let cmp = od.cmp(&d);
-                log::trace!("overdue: {self:?} {cmp:?} {other:?}");
-                return cmp;
-            }
-            (true, _, false, _) => {
-                log::trace!("overdue: {self:?} > {other:?}");
-                return Ordering::Greater;
-            }
-            (false, _, true, _) => {
-                log::trace!("overdue: {self:?} < {other:?}");
-                return Ordering::Less;
-            }
-            _ => (),
+        // Both overdue, the earlier due date is more urgent
+        let overdue = due.filter(|_| self.is_overdue(today)).map(Reverse);
+        let other_overdue = other_due.filter(|_| other.is_overdue(today)).map(Reverse);
+        let overdue_cmp = overdue.cmp(&other_overdue);
+        if overdue_cmp != Ordering::Equal {
+            log::trace!("overdue: {self:?} {overdue_cmp:?} {other:?}");
+            return overdue_cmp;
         }
 
         // Explicit priority, no priority is less urgent than 'D' priority
@@ -708,10 +658,7 @@ fn parse_date_token(input: &str) -> IResult<&str, Date> {
                 _ => b.is_ascii_digit(),
             })
     });
-    map_opt(date_str, |s: &str| {
-        Date::parse_from_str(s, DATE_FORMAT).ok()
-    })
-    .parse(input)
+    map_opt(date_str, |s: &str| Date::strptime(DATE_FORMAT, s).ok()).parse(input)
 }
 
 /// Priority prefix source token and value
@@ -890,7 +837,6 @@ impl FromStr for Task {
 }
 
 #[cfg(test)]
-#[expect(clippy::too_many_lines, clippy::shadow_unrelated)]
 mod tests {
     use std::{env, path::Path};
 
@@ -929,7 +875,7 @@ mod tests {
         let task = Task {
             text: "task text".to_owned(),
             status: CreationCompletion::Pending {
-                created: Some(Date::from_ymd_opt(2023, 8, 20).unwrap()),
+                created: Some(Date::constant(2023, 8, 20)),
             },
             ..Task::default()
         };
@@ -942,7 +888,7 @@ mod tests {
             text: "task text".to_owned(),
             status: CreationCompletion::Completed {
                 created: None,
-                completed: Date::from_ymd_opt(2023, 8, 21).unwrap(),
+                completed: Date::constant(2023, 8, 21),
             },
             ..Task::default()
         };
@@ -954,8 +900,8 @@ mod tests {
         let task = Task {
             text: "task text".to_owned(),
             status: CreationCompletion::Completed {
-                created: Some(Date::from_ymd_opt(2023, 8, 20).unwrap()),
-                completed: Date::from_ymd_opt(2023, 8, 21).unwrap(),
+                created: Some(Date::constant(2023, 8, 20)),
+                completed: Date::constant(2023, 8, 21),
             },
             ..Task::default()
         };
@@ -969,7 +915,7 @@ mod tests {
             text: "task text".to_owned(),
             status: CreationCompletion::Completed {
                 created: None,
-                completed: Date::from_ymd_opt(2023, 8, 21).unwrap(),
+                completed: Date::constant(2023, 8, 21),
             },
             ..Task::default()
         };
@@ -1058,7 +1004,7 @@ mod tests {
             Task {
                 text: "task text".to_owned(),
                 status: CreationCompletion::Pending {
-                    created: Some(Date::from_ymd_opt(2023, 8, 20).unwrap())
+                    created: Some(Date::constant(2023, 8, 20))
                 },
                 ..Task::default()
             }
@@ -1073,7 +1019,7 @@ mod tests {
                 text: "task text".to_owned(),
                 status: CreationCompletion::Completed {
                     created: None,
-                    completed: Date::from_ymd_opt(2023, 8, 21).unwrap()
+                    completed: Date::constant(2023, 8, 21)
                 },
                 ..Task::default()
             }
@@ -1087,8 +1033,8 @@ mod tests {
             Task {
                 text: "task text".to_owned(),
                 status: CreationCompletion::Completed {
-                    created: Some(Date::from_ymd_opt(2023, 8, 20).unwrap()),
-                    completed: Date::from_ymd_opt(2023, 8, 21).unwrap()
+                    created: Some(Date::constant(2023, 8, 20)),
+                    completed: Date::constant(2023, 8, 21)
                 },
                 ..Task::default()
             }
@@ -1105,7 +1051,7 @@ mod tests {
                 status: CreationCompletion::Completed {
                     created: None,
 
-                    completed: Date::from_ymd_opt(2023, 8, 21).unwrap()
+                    completed: Date::constant(2023, 8, 21)
                 },
                 ..Task::default()
             }
@@ -1122,8 +1068,8 @@ mod tests {
                 priority: Some('D'),
                 text: "task text".to_owned(),
                 status: CreationCompletion::Completed {
-                    created: Some(Date::from_ymd_opt(2023, 8, 20).unwrap()),
-                    completed: Date::from_ymd_opt(2023, 8, 21).unwrap()
+                    created: Some(Date::constant(2023, 8, 20)),
+                    completed: Date::constant(2023, 8, 21)
                 },
                 ..Task::default()
             }
@@ -1139,7 +1085,7 @@ mod tests {
                 text: "task text".to_owned(),
                 status: CreationCompletion::Completed {
                     created: None,
-                    completed: Date::from_ymd_opt(2023, 8, 21).unwrap()
+                    completed: Date::constant(2023, 8, 21)
                 },
                 ..Task::default()
             }
@@ -1156,8 +1102,8 @@ mod tests {
                 priority: Some('B'),
                 text: "(D) task text".to_owned(),
                 status: CreationCompletion::Completed {
-                    created: Some(Date::from_ymd_opt(2023, 8, 20).unwrap()),
-                    completed: Date::from_ymd_opt(2023, 8, 21).unwrap()
+                    created: Some(Date::constant(2023, 8, 20)),
+                    completed: Date::constant(2023, 8, 21)
                 },
                 ..Task::default()
             }
@@ -1226,190 +1172,45 @@ mod tests {
     }
 
     #[test]
-    fn parse_recurrence_basic() {
-        assert_eq!(
-            parse_recurrence("+3d").unwrap().1,
-            Recurrence {
-                delta: Duration::days(3),
-                reference: RecurrenceReference::Task,
-            }
-        );
-        assert_eq!(
-            parse_recurrence("10w").unwrap().1,
-            Recurrence {
-                delta: Duration::weeks(10),
-                reference: RecurrenceReference::Completed,
-            }
-        );
-    }
-
-    #[test]
     fn recur() {
-        let today = Date::from_ymd_opt(2023, 9, 9).unwrap();
-
-        let task = Task {
-            text: "task text".to_owned(),
-            status: CreationCompletion::Pending { created: None },
-            ..Task::default()
-        };
-        assert_eq!(task.recur(today), None);
-
-        let task = Task {
-            text: "task text".to_owned(),
-            status: CreationCompletion::Pending { created: None },
-            attributes: vec![("rec".to_owned(), "+1w".to_owned())],
-            ..Task::default()
-        };
-        assert_eq!(task.recur(today), None);
-
-        let task = Task {
-            text: "task text".to_owned(),
-            status: CreationCompletion::Pending { created: None },
-            attributes: vec![
-                ("due".to_owned(), "2023-09-10".to_owned()),
-                ("rec".to_owned(), "+1w".to_owned()),
-            ],
-            ..Task::default()
-        };
-        assert_eq!(
-            task.recur(today),
-            Some(Task {
-                text: "task text".to_owned(),
-                status: CreationCompletion::Pending {
-                    created: Some(today)
-                },
-                attributes: vec![
-                    ("due".to_owned(), "2023-09-17".to_owned()),
-                    ("rec".to_owned(), "+1w".to_owned()),
-                ],
-                ..Task::default()
-            })
-        );
-
-        let task = Task {
-            text: "task text".to_owned(),
-            status: CreationCompletion::Pending { created: None },
-            attributes: vec![
-                ("due".to_owned(), "2023-09-10".to_owned()),
-                ("rec".to_owned(), "+1w".to_owned()),
-                ("started".to_owned(), "2023-09-08".to_owned()),
-            ],
-            ..Task::default()
-        };
-        assert_eq!(
-            task.recur(today),
-            Some(Task {
-                text: "task text".to_owned(),
-                status: CreationCompletion::Pending {
-                    created: Some(today)
-                },
-                attributes: vec![
-                    ("due".to_owned(), "2023-09-17".to_owned()),
-                    ("rec".to_owned(), "+1w".to_owned()),
-                ],
-                ..Task::default()
-            })
-        );
-
-        let task = Task {
-            text: "task text".to_owned(),
-            status: CreationCompletion::Pending { created: None },
-            attributes: vec![
-                ("t".to_owned(), "2023-09-08".to_owned()),
-                ("due".to_owned(), "2023-09-10".to_owned()),
-                ("rec".to_owned(), "+1w".to_owned()),
-            ],
-            ..Task::default()
-        };
-        assert_eq!(
-            task.recur(today),
-            Some(Task {
-                text: "task text".to_owned(),
-                status: CreationCompletion::Pending {
-                    created: Some(today)
-                },
-                attributes: vec![
-                    ("t".to_owned(), "2023-09-15".to_owned()),
-                    ("due".to_owned(), "2023-09-17".to_owned()),
-                    ("rec".to_owned(), "+1w".to_owned()),
-                ],
-                ..Task::default()
-            })
-        );
-
-        let task = Task {
-            text: "task text".to_owned(),
-            status: CreationCompletion::Pending { created: None },
-            attributes: vec![
-                ("t".to_owned(), "2023-09-08".to_owned()),
-                ("due".to_owned(), "2023-09-10".to_owned()),
-                ("rec".to_owned(), "1w".to_owned()),
-            ],
-            ..Task::default()
-        };
-        assert_eq!(
-            task.recur(today),
-            Some(Task {
-                text: "task text".to_owned(),
-                status: CreationCompletion::Pending {
-                    created: Some(today)
-                },
-                attributes: vec![
-                    ("t".to_owned(), "2023-09-14".to_owned()),
-                    ("due".to_owned(), "2023-09-16".to_owned()),
-                    ("rec".to_owned(), "1w".to_owned()),
-                ],
-                ..Task::default()
-            })
-        );
-
-        let task = Task {
-            text: "task text".to_owned(),
-            status: CreationCompletion::Pending { created: None },
-            attributes: vec![
-                ("t".to_owned(), "2023-09-08".to_owned()),
-                ("rec".to_owned(), "1w".to_owned()),
-            ],
-            ..Task::default()
-        };
-        assert_eq!(
-            task.recur(today),
-            Some(Task {
-                text: "task text".to_owned(),
-                status: CreationCompletion::Pending {
-                    created: Some(today)
-                },
-                attributes: vec![
-                    ("t".to_owned(), "2023-09-16".to_owned()),
-                    ("rec".to_owned(), "1w".to_owned()),
-                ],
-                ..Task::default()
-            })
-        );
-
-        let task = Task {
-            text: "task text".to_owned(),
-            status: CreationCompletion::Pending { created: None },
-            attributes: vec![
-                ("t".to_owned(), "2023-09-08".to_owned()),
-                ("rec".to_owned(), "+1w".to_owned()),
-            ],
-            ..Task::default()
-        };
-        assert_eq!(
-            task.recur(today),
-            Some(Task {
-                text: "task text".to_owned(),
-                status: CreationCompletion::Pending {
-                    created: Some(today)
-                },
-                attributes: vec![
-                    ("t".to_owned(), "2023-09-15".to_owned()),
-                    ("rec".to_owned(), "+1w".to_owned()),
-                ],
-                ..Task::default()
-            })
-        );
+        let today = Date::constant(2023, 9, 9);
+        for (task, expected) in [
+            ("task text", None),
+            ("task text rec:+1w", None),
+            (
+                "task text due:2023-09-10 rec:+1w",
+                Some("2023-09-09 task text due:2023-09-17 rec:+1w"),
+            ),
+            (
+                "task text due:2023-09-10 rec:+1w started:2023-09-08",
+                Some("2023-09-09 task text due:2023-09-17 rec:+1w"),
+            ),
+            (
+                "task text t:2023-09-08 due:2023-09-10 rec:+1w",
+                Some("2023-09-09 task text t:2023-09-15 due:2023-09-17 rec:+1w"),
+            ),
+            (
+                "task text t:2023-09-08 due:2023-09-10 rec:1w",
+                Some("2023-09-09 task text t:2023-09-14 due:2023-09-16 rec:1w"),
+            ),
+            (
+                "task text t:2023-09-08 rec:1w",
+                Some("2023-09-09 task text t:2023-09-16 rec:1w"),
+            ),
+            (
+                "task text t:2023-09-08 rec:+1w",
+                Some("2023-09-09 task text t:2023-09-15 rec:+1w"),
+            ),
+            (
+                "task text due:2023-09-10 t:soon rec:+1w",
+                Some("2023-09-09 task text due:2023-09-17 t:soon rec:+1w"),
+            ),
+        ] {
+            assert_eq!(
+                task.parse::<Task>().unwrap().recur(today),
+                expected.map(|e| e.parse().unwrap())
+            );
+        }
     }
 
     #[test]
@@ -1427,7 +1228,7 @@ mod tests {
             .is_same_recurring(&Task {
                 text: "task text".to_owned(),
                 status: CreationCompletion::Completed {
-                    completed: today(),
+                    completed: Date::constant(2023, 9, 9),
                     created: None
                 },
                 attributes: vec![
@@ -1451,7 +1252,7 @@ mod tests {
             .is_same_recurring(&Task {
                 text: "task text".to_owned(),
                 status: CreationCompletion::Completed {
-                    completed: today(),
+                    completed: Date::constant(2023, 9, 9),
                     created: None
                 },
                 attributes: vec![
@@ -1476,7 +1277,7 @@ mod tests {
             .is_same_recurring(&Task {
                 text: "task text".to_owned(),
                 status: CreationCompletion::Completed {
-                    completed: today(),
+                    completed: Date::constant(2023, 9, 9),
                     created: None
                 },
                 attributes: vec![("t".to_owned(), "2023-09-15".to_owned()),],
@@ -1497,7 +1298,7 @@ mod tests {
             .is_same_recurring(&Task {
                 text: "task text!".to_owned(),
                 status: CreationCompletion::Completed {
-                    completed: today(),
+                    completed: Date::constant(2023, 9, 9),
                     created: None
                 },
                 attributes: vec![
@@ -1544,15 +1345,16 @@ mod tests {
             .unwrap()
             .load_tasks()
             .unwrap();
+        let today = jiff::ZonedDateTime::now().date();
         for ab in tasks.iter().permutations(2) {
             let a = ab[0];
             let b = ab[1];
-            match a.cmp(b, &tasks) {
+            match a.cmp(b, today, &tasks) {
                 Ordering::Less => {
-                    assert_eq!(b.cmp(a, &tasks), Ordering::Greater);
+                    assert_eq!(b.cmp(a, today, &tasks), Ordering::Greater);
                 }
-                Ordering::Equal => assert_eq!(b.cmp(a, &tasks), Ordering::Equal),
-                Ordering::Greater => assert_eq!(b.cmp(a, &tasks), Ordering::Less),
+                Ordering::Equal => assert_eq!(b.cmp(a, today, &tasks), Ordering::Equal),
+                Ordering::Greater => assert_eq!(b.cmp(a, today, &tasks), Ordering::Less),
             }
         }
         for abc in tasks.iter().permutations(3) {
@@ -1563,30 +1365,38 @@ mod tests {
             log::trace!("b = {b:?}");
             log::trace!("c = {c:?}");
             #[expect(clippy::match_same_arms)]
-            match (a.cmp(b, &tasks), b.cmp(c, &tasks)) {
+            match (a.cmp(b, today, &tasks), b.cmp(c, today, &tasks)) {
                 // a < b, b < c => a < c
-                (Ordering::Less, Ordering::Less) => assert_eq!(a.cmp(c, &tasks), Ordering::Less),
+                (Ordering::Less, Ordering::Less) => {
+                    assert_eq!(a.cmp(c, today, &tasks), Ordering::Less);
+                }
                 // a < b, b = c => a < c
-                (Ordering::Less, Ordering::Equal) => assert_eq!(a.cmp(c, &tasks), Ordering::Less),
+                (Ordering::Less, Ordering::Equal) => {
+                    assert_eq!(a.cmp(c, today, &tasks), Ordering::Less);
+                }
                 // a < b, b > c => ?
                 (Ordering::Less, Ordering::Greater) => {}
                 // a = b, b < c => a < c
-                (Ordering::Equal, Ordering::Less) => assert_eq!(a.cmp(c, &tasks), Ordering::Less),
+                (Ordering::Equal, Ordering::Less) => {
+                    assert_eq!(a.cmp(c, today, &tasks), Ordering::Less);
+                }
                 // a = b, b = c => a = c
-                (Ordering::Equal, Ordering::Equal) => assert_eq!(a.cmp(c, &tasks), Ordering::Equal),
+                (Ordering::Equal, Ordering::Equal) => {
+                    assert_eq!(a.cmp(c, today, &tasks), Ordering::Equal);
+                }
                 // a = b, b > c => a > c
                 (Ordering::Equal, Ordering::Greater) => {
-                    assert_eq!(a.cmp(c, &tasks), Ordering::Greater);
+                    assert_eq!(a.cmp(c, today, &tasks), Ordering::Greater);
                 }
                 // a > b, b < c => ?
                 (Ordering::Greater, Ordering::Less) => {}
                 // a > b, b = c => a > c
                 (Ordering::Greater, Ordering::Equal) => {
-                    assert_eq!(a.cmp(c, &tasks), Ordering::Greater);
+                    assert_eq!(a.cmp(c, today, &tasks), Ordering::Greater);
                 }
                 // a > b, b > c => a > c
                 (Ordering::Greater, Ordering::Greater) => {
-                    assert_eq!(a.cmp(c, &tasks), Ordering::Greater);
+                    assert_eq!(a.cmp(c, today, &tasks), Ordering::Greater);
                 }
             }
         }
@@ -1595,7 +1405,7 @@ mod tests {
     #[test]
     fn date_token_valid() {
         let (rest, d) = parse_date_token("2023-08-20 foo").unwrap();
-        assert_eq!(d, Date::from_ymd_opt(2023, 8, 20).unwrap());
+        assert_eq!(d, Date::constant(2023, 8, 20));
         assert_eq!(rest, " foo");
     }
 
@@ -1631,9 +1441,9 @@ mod tests {
     fn completed_prefix_with_created() {
         let (rest, (completed, pri, created)) =
             parse_completed_prefix("x 2023-08-21 2023-08-20 task").unwrap();
-        assert_eq!(completed, Date::from_ymd_opt(2023, 8, 21).unwrap());
+        assert_eq!(completed, Date::constant(2023, 8, 21));
         assert_eq!(pri, None);
-        assert_eq!(created, Some(Date::from_ymd_opt(2023, 8, 20).unwrap()));
+        assert_eq!(created, Some(Date::constant(2023, 8, 20)));
         assert_eq!(rest, "task");
     }
 
@@ -1641,7 +1451,7 @@ mod tests {
     fn completed_prefix_without_created() {
         let (rest, (completed, pri, created)) =
             parse_completed_prefix("x 2023-08-21 task").unwrap();
-        assert_eq!(completed, Date::from_ymd_opt(2023, 8, 21).unwrap());
+        assert_eq!(completed, Date::constant(2023, 8, 21));
         assert_eq!(pri, None);
         assert_eq!(created, None);
         assert_eq!(rest, "task");
@@ -1659,7 +1469,7 @@ mod tests {
     fn pending_prefix_created_only() {
         let (rest, (pri, created)) = parse_pending_prefix("2023-08-20 task").unwrap();
         assert_eq!(pri, None);
-        assert_eq!(created, Some(Date::from_ymd_opt(2023, 8, 20).unwrap()));
+        assert_eq!(created, Some(Date::constant(2023, 8, 20)));
         assert_eq!(rest, "task");
     }
 
@@ -1667,7 +1477,7 @@ mod tests {
     fn pending_prefix_both() {
         let (rest, (pri, created)) = parse_pending_prefix("(A) 2023-08-20 task").unwrap();
         assert_eq!(pri, Some(("(A)", 'A')));
-        assert_eq!(created, Some(Date::from_ymd_opt(2023, 8, 20).unwrap()));
+        assert_eq!(created, Some(Date::constant(2023, 8, 20)));
         assert_eq!(rest, "task");
     }
 
@@ -1745,34 +1555,17 @@ mod tests {
 
     #[test]
     fn recurrence_all_units() {
-        assert_eq!(
-            parse_recurrence("+3d").unwrap().1,
-            Recurrence {
-                delta: Duration::days(3),
-                reference: RecurrenceReference::Task,
-            }
-        );
-        assert_eq!(
-            parse_recurrence("10w").unwrap().1,
-            Recurrence {
-                delta: Duration::weeks(10),
-                reference: RecurrenceReference::Completed,
-            }
-        );
-        assert_eq!(
-            parse_recurrence("2m").unwrap().1,
-            Recurrence {
-                delta: Duration::days(60),
-                reference: RecurrenceReference::Completed,
-            }
-        );
-        assert_eq!(
-            parse_recurrence("+1y").unwrap().1,
-            Recurrence {
-                delta: Duration::days(365),
-                reference: RecurrenceReference::Task,
-            }
-        );
+        for (input, days, reference) in [
+            ("+3d", 3, RecurrenceReference::Task),
+            ("10w", 70, RecurrenceReference::Completed),
+            ("2m", 60, RecurrenceReference::Completed),
+            ("+1y", 365, RecurrenceReference::Task),
+        ] {
+            assert_eq!(
+                parse_recurrence(input).unwrap(),
+                ("", Recurrence { days, reference })
+            );
+        }
     }
 
     #[test]
@@ -1791,7 +1584,7 @@ mod tests {
         assert_eq!(
             task.status,
             CreationCompletion::Pending {
-                created: Some(Date::from_ymd_opt(2023, 8, 20).unwrap())
+                created: Some(Date::constant(2023, 8, 20))
             }
         );
         assert_eq!(task.text, "task text more");

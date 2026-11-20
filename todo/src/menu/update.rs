@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use tasks::Date;
 
 use super::state::{App, Mode, TaskAction};
 
@@ -182,7 +183,7 @@ pub(crate) fn handle_exe_changed(app: &mut App) {
 }
 
 /// Handle a tick: check if a pending reload is due
-pub(crate) fn handle_tick(app: &mut App) -> Effect {
+pub(crate) fn handle_tick(app: &mut App, today: Date) -> Effect {
     // Check exe reload first — takes priority
     if let Some(deadline) = app.pending_exe_reload_at
         && Instant::now() >= deadline
@@ -202,9 +203,8 @@ pub(crate) fn handle_tick(app: &mut App) -> Effect {
     app.expire_toast();
 
     // Check for date rollover
-    let new_today = chrono::Local::now().date_naive();
-    if new_today != app.today {
-        app.today = new_today;
+    if today != app.today {
+        app.today = today;
         return Effect::ReloadTasks;
     }
 
@@ -219,11 +219,10 @@ mod tests {
     use tasks::TodoFile;
 
     use super::*;
-    use crate::menu::state::{MenuSource, MenuTask, Mode, TaskAction};
-
-    fn today() -> tasks::Date {
-        chrono::NaiveDate::from_ymd_opt(2026, 3, 18).unwrap()
-    }
+    use crate::menu::{
+        TEST_TODAY,
+        state::{MenuSource, MenuTask, Mode, TaskAction},
+    };
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -253,7 +252,7 @@ mod tests {
                 source: Rc::clone(&source),
             })
             .collect();
-        App::new(tasks, today(), false)
+        App::new(tasks, TEST_TODAY, false)
     }
 
     #[test]
@@ -534,7 +533,7 @@ mod tests {
         let mut app = make_app(&["Buy milk"]);
         app.pending_reload_at = Instant::now().checked_sub(Duration::from_millis(1));
 
-        let effect = handle_tick(&mut app);
+        let effect = handle_tick(&mut app, TEST_TODAY);
         assert_eq!(effect, Effect::ReloadTasks);
         assert!(app.pending_reload_at.is_none());
     }
@@ -543,10 +542,8 @@ mod tests {
     fn tick_before_deadline_no_reload() {
         let mut app = make_app(&["Buy milk"]);
         app.pending_reload_at = Some(Instant::now() + Duration::from_secs(60));
-        // Prevent the date-rollover branch from firing
-        app.today = chrono::Local::now().date_naive();
 
-        let effect = handle_tick(&mut app);
+        let effect = handle_tick(&mut app, TEST_TODAY);
         assert_eq!(effect, Effect::None);
         assert!(app.pending_reload_at.is_some());
     }
@@ -565,7 +562,7 @@ mod tests {
         let mut app = make_app(&["Buy milk"]);
         app.pending_exe_reload_at = Instant::now().checked_sub(Duration::from_millis(1));
 
-        let effect = handle_tick(&mut app);
+        let effect = handle_tick(&mut app, TEST_TODAY);
         assert_eq!(effect, Effect::ExecSelf);
         assert!(app.pending_exe_reload_at.is_none());
     }
@@ -574,10 +571,8 @@ mod tests {
     fn tick_before_exe_deadline_no_exec() {
         let mut app = make_app(&["Buy milk"]);
         app.pending_exe_reload_at = Some(Instant::now() + Duration::from_secs(60));
-        // Prevent the date-rollover branch from firing
-        app.today = chrono::Local::now().date_naive();
 
-        let effect = handle_tick(&mut app);
+        let effect = handle_tick(&mut app, TEST_TODAY);
         assert_eq!(effect, Effect::None);
         assert!(app.pending_exe_reload_at.is_some());
     }
@@ -588,7 +583,7 @@ mod tests {
         app.pending_exe_reload_at = Instant::now().checked_sub(Duration::from_millis(1));
         app.pending_reload_at = Instant::now().checked_sub(Duration::from_millis(1));
 
-        let effect = handle_tick(&mut app);
+        let effect = handle_tick(&mut app, TEST_TODAY);
         assert_eq!(effect, Effect::ExecSelf);
     }
 
@@ -599,10 +594,8 @@ mod tests {
             "hello".to_owned(),
             Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
         ));
-        // Prevent the date-rollover branch from firing
-        app.today = chrono::Local::now().date_naive();
 
-        let effect = handle_tick(&mut app);
+        let effect = handle_tick(&mut app, TEST_TODAY);
         assert_eq!(effect, Effect::None);
         assert!(app.toast.is_none());
     }

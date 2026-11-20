@@ -66,7 +66,7 @@ pub(crate) enum Action {
     },
     /// Get tasks created or done in the most recent days
     Report {
-        days: usize,
+        days: u32,
         #[command(flatten)]
         files: Files,
     },

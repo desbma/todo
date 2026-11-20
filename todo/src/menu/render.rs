@@ -334,13 +334,10 @@ fn styled_task_line_with_source<'a>(
                 let style = if not_ready {
                     Style::default()
                 } else {
-                    let age = today.signed_duration_since(*created).num_days();
-                    if (0..=7).contains(&age) {
-                        Style::default().add_modifier(Modifier::DIM)
-                    } else if (8..=30).contains(&age) {
-                        Style::default()
-                    } else {
-                        Style::default().add_modifier(Modifier::BOLD)
+                    match (today - *created).get_days() {
+                        0..=7 => Style::default().add_modifier(Modifier::DIM),
+                        8..=30 => Style::default(),
+                        _ => Style::default().add_modifier(Modifier::BOLD),
                     }
                 };
                 spans.push(Span::styled(format!("{created}"), style));
@@ -525,11 +522,10 @@ mod tests {
     use tasks::{Task, TodoFile};
 
     use super::*;
-    use crate::menu::state::{App, MenuSource, MenuTask};
-
-    fn today() -> Date {
-        chrono::NaiveDate::from_ymd_opt(2026, 3, 18).unwrap()
-    }
+    use crate::menu::{
+        TEST_TODAY,
+        state::{App, MenuSource, MenuTask},
+    };
 
     fn parse(s: &str) -> Task {
         s.parse().unwrap()
@@ -559,7 +555,7 @@ mod tests {
                 source: Rc::clone(&source),
             })
             .collect();
-        let mut app = App::new(tasks, today(), true);
+        let mut app = App::new(tasks, TEST_TODAY, true);
         app.selected_tab = selected_tab;
         app
     }
@@ -567,7 +563,7 @@ mod tests {
     #[test]
     fn priority_a_has_red_fg() {
         let task = parse("(A) Buy milk");
-        let line = styled_task_line(&task, today(), &[]);
+        let line = styled_task_line(&task, TEST_TODAY, &[]);
         let pri_span = &line.spans[0];
         assert_eq!(pri_span.content.as_ref(), "(A)");
         assert_eq!(pri_span.style.fg, Some(Color::Red));
@@ -576,7 +572,7 @@ mod tests {
     #[test]
     fn priority_b_has_orange_fg() {
         let task = parse("(B) Buy milk");
-        let line = styled_task_line(&task, today(), &[]);
+        let line = styled_task_line(&task, TEST_TODAY, &[]);
         let pri_span = &line.spans[0];
         assert_eq!(pri_span.content.as_ref(), "(B)");
         assert_eq!(pri_span.style.fg, Some(Color::Indexed(9)));
@@ -585,7 +581,7 @@ mod tests {
     #[test]
     fn priority_c_has_yellow_fg() {
         let task = parse("(C) Buy milk");
-        let line = styled_task_line(&task, today(), &[]);
+        let line = styled_task_line(&task, TEST_TODAY, &[]);
         let pri_span = &line.spans[0];
         assert_eq!(pri_span.content.as_ref(), "(C)");
         assert_eq!(pri_span.style.fg, Some(Color::Yellow));
@@ -594,7 +590,7 @@ mod tests {
     #[test]
     fn completed_task_has_dim_and_crossed_out() {
         let task = parse("x 2026-03-17 Buy milk");
-        let line = styled_task_line(&task, today(), &[]);
+        let line = styled_task_line(&task, TEST_TODAY, &[]);
         assert!(line.style.add_modifier.contains(Modifier::DIM));
         assert!(line.style.add_modifier.contains(Modifier::CROSSED_OUT));
     }
@@ -602,7 +598,7 @@ mod tests {
     #[test]
     fn plus_tag_has_cyan_fg() {
         let task = parse("+project Buy milk");
-        let line = styled_task_line(&task, today(), &[]);
+        let line = styled_task_line(&task, TEST_TODAY, &[]);
         let tag_span = line
             .spans
             .iter()
@@ -614,7 +610,7 @@ mod tests {
     #[test]
     fn hash_tag_has_yellow_fg() {
         let task = parse("#tag Buy milk");
-        let line = styled_task_line(&task, today(), &[]);
+        let line = styled_task_line(&task, TEST_TODAY, &[]);
         let tag_span = line
             .spans
             .iter()
@@ -626,7 +622,7 @@ mod tests {
     #[test]
     fn arobase_tag_has_blue_fg() {
         let task = parse("@context Buy milk");
-        let line = styled_task_line(&task, today(), &[]);
+        let line = styled_task_line(&task, TEST_TODAY, &[]);
         let tag_span = line
             .spans
             .iter()
@@ -638,7 +634,7 @@ mod tests {
     #[test]
     fn overdue_due_has_magenta_fg() {
         let task = parse("Buy milk due:2026-03-01");
-        let line = styled_task_line(&task, today(), &[]);
+        let line = styled_task_line(&task, TEST_TODAY, &[]);
         let due_span = line
             .spans
             .iter()
@@ -652,14 +648,14 @@ mod tests {
         let blocker = parse("Buy milk id:1");
         let task = parse("Drink milk dep:1");
         let all = vec![blocker, task.clone()];
-        let line = styled_task_line(&task, today(), &all);
+        let line = styled_task_line(&task, TEST_TODAY, &all);
         assert!(line.style.add_modifier.contains(Modifier::ITALIC));
     }
 
     #[test]
     fn source_tag_appended_with_blue() {
         let task = parse("Buy milk");
-        let line = styled_task_line_with_source(&task, today(), &[], Some("work"));
+        let line = styled_task_line_with_source(&task, TEST_TODAY, &[], Some("work"));
         let source_span = line
             .spans
             .iter()

@@ -7,7 +7,6 @@ resolver = "2"
 
 [workspace.dependencies]
 anyhow = { version = "1.0.104", default-features = false, features = ["std", "backtrace"] }
-chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 clap = { version = "4.6.7", default-features = false, features = ["std", "color", "help", "usage", "error-context", "suggestions", "derive"] }
 copypasta = { version = "0.10.2", default-features = false, features = ["x11"] }
 crossbeam-channel = { version = "0.5", default-features = false, features = ["std"] }
@@ -15,6 +14,7 @@ crossterm = { version = "0.29", default-features = false }
 deunicode = { version = "1.6.2", default-features = false, features = ["alloc"] }
 fuzzy-matcher = { version = "0.3", default-features = false }
 itertools = { version = "0.15.0", default-features = false, features = ["use_std"] }
+jiff = { version = "1.0.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 log = { version = "0.4.35", default-features = false, features = ["max_level_trace", "release_max_level_info"] }
 nom = { version = "8.0.0", default-features = false, features = ["std"] }
 notify = { version = "8.2.1", default-features = false }

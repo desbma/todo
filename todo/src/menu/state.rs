@@ -330,7 +330,8 @@ impl App {
 
         self.tasks = tasks;
         let all = self.all_tasks();
-        self.tasks.sort_by(|a, b| b.task.cmp(&a.task, &all));
+        self.tasks
+            .sort_by(|a, b| b.task.cmp(&a.task, self.today, &all));
         self.rebuild_tabs(prev_tab.as_deref());
         self.refilter();
 
@@ -423,10 +424,7 @@ mod tests {
     use tasks::TodoFile;
 
     use super::*;
-
-    fn today() -> Date {
-        chrono::NaiveDate::from_ymd_opt(2026, 3, 18).unwrap()
-    }
+    use crate::menu::TEST_TODAY;
 
     fn make_source_with_tag(display_tag: Option<&str>) -> Rc<MenuSource> {
         let mut todo = tempfile::NamedTempFile::new().unwrap();
@@ -467,7 +465,7 @@ mod tests {
 
     #[test]
     fn new_populates_visible_and_selects_first() {
-        let app = App::new(make_tasks(&["Task A", "Task B"]), today(), false);
+        let app = App::new(make_tasks(&["Task A", "Task B"]), TEST_TODAY, false);
         assert_eq!(app.visible, vec![0, 1]);
         assert_eq!(app.list_state.selected(), Some(0));
         assert_eq!(app.tabs, vec!["All"]);
@@ -478,26 +476,26 @@ mod tests {
         let mut tasks = make_tasks_with_source(&["@office Buy milk", "Read book"], Some("work"));
         tasks.extend(make_tasks(&["@home Walk dog"]));
 
-        let app = App::new(tasks, today(), true);
+        let app = App::new(tasks, TEST_TODAY, true);
         assert_eq!(app.tabs, vec!["All", "home", "office", "work"]);
     }
 
     #[test]
     fn has_tabs_requires_non_all_entry() {
-        let app = App::new(make_tasks(&["Task A", "Task B"]), today(), false);
+        let app = App::new(make_tasks(&["Task A", "Task B"]), TEST_TODAY, false);
         assert!(!app.has_tabs());
     }
 
     #[test]
     fn new_empty_list_no_selection() {
-        let app = App::new(Vec::new(), today(), false);
+        let app = App::new(Vec::new(), TEST_TODAY, false);
         assert!(app.visible.is_empty());
         assert_eq!(app.list_state.selected(), None);
     }
 
     #[test]
     fn refilter_empty_query_shows_all() {
-        let mut app = App::new(make_tasks(&["Buy milk", "Walk dog"]), today(), false);
+        let mut app = App::new(make_tasks(&["Buy milk", "Walk dog"]), TEST_TODAY, false);
         app.query.clear();
         app.refilter();
         assert_eq!(app.visible.len(), 2);
@@ -505,7 +503,7 @@ mod tests {
 
     #[test]
     fn refilter_narrows_results() {
-        let mut app = App::new(make_tasks(&["Buy milk", "Walk dog"]), today(), false);
+        let mut app = App::new(make_tasks(&["Buy milk", "Walk dog"]), TEST_TODAY, false);
         app.query = "milk".to_owned();
         app.refilter();
         assert_eq!(app.visible.len(), 1);
@@ -516,7 +514,7 @@ mod tests {
     fn refilter_selected_tab_limits_results() {
         let mut app = App::new(
             make_tasks(&["@home Buy milk", "@work Walk dog", "Read book"]),
-            today(),
+            TEST_TODAY,
             false,
         );
 
@@ -530,7 +528,7 @@ mod tests {
     fn refilter_selected_tab_and_query_stack() {
         let mut app = App::new(
             make_tasks(&["@work Buy milk", "@work Call mom", "@home Buy bread"]),
-            today(),
+            TEST_TODAY,
             false,
         );
 
@@ -547,7 +545,7 @@ mod tests {
     fn refilter_selected_tab_matches_source_tag() {
         let app = App::new(
             make_tasks_with_source(&["Buy milk"], Some("work")),
-            today(),
+            TEST_TODAY,
             true,
         );
         assert_eq!(app.tabs, vec!["All", "work"]);
@@ -555,7 +553,7 @@ mod tests {
 
     #[test]
     fn refilter_no_match_clears_selection() {
-        let mut app = App::new(make_tasks(&["Buy milk"]), today(), false);
+        let mut app = App::new(make_tasks(&["Buy milk"]), TEST_TODAY, false);
         app.query = "zzzzzzz".to_owned();
         app.refilter();
         assert!(app.visible.is_empty());
@@ -566,7 +564,7 @@ mod tests {
     fn refilter_clamps_selection() {
         let mut app = App::new(
             make_tasks(&["Buy milk", "Walk dog", "Cook dinner"]),
-            today(),
+            TEST_TODAY,
             false,
         );
         app.list_state.select(Some(2));
@@ -578,20 +576,20 @@ mod tests {
 
     #[test]
     fn selected_task_returns_correct_task() {
-        let app = App::new(make_tasks(&["Buy milk", "Walk dog"]), today(), false);
+        let app = App::new(make_tasks(&["Buy milk", "Walk dog"]), TEST_TODAY, false);
         let task = app.selected_task().unwrap();
         assert_eq!(task.text, "Buy milk");
     }
 
     #[test]
     fn selected_task_none_when_empty() {
-        let app = App::new(Vec::new(), today(), false);
+        let app = App::new(Vec::new(), TEST_TODAY, false);
         assert!(app.selected_task().is_none());
     }
 
     #[test]
     fn reload_tasks_updates_and_refilters() {
-        let mut app = App::new(make_tasks(&["Buy milk"]), today(), false);
+        let mut app = App::new(make_tasks(&["Buy milk"]), TEST_TODAY, false);
         app.reload_tasks(make_tasks(&["Walk dog", "Cook dinner", "Read book"]));
         assert_eq!(app.tasks.len(), 3);
         assert_eq!(app.visible.len(), 3);
@@ -601,7 +599,7 @@ mod tests {
     fn reload_tasks_falls_back_to_all_when_selected_tab_disappears() {
         let mut app = App::new(
             make_tasks(&["@home Buy milk", "@work Walk dog"]),
-            today(),
+            TEST_TODAY,
             false,
         );
         app.select_tab(2);
@@ -617,7 +615,7 @@ mod tests {
     fn reload_tasks_preserves_selected_tab_when_still_present() {
         let mut app = App::new(
             make_tasks(&["@home Buy milk", "@work Walk dog"]),
-            today(),
+            TEST_TODAY,
             false,
         );
         app.select_tab(2);
@@ -630,7 +628,7 @@ mod tests {
 
     #[test]
     fn set_toast_sets_message() {
-        let mut app = App::new(Vec::new(), today(), false);
+        let mut app = App::new(Vec::new(), TEST_TODAY, false);
         app.set_toast("Done!".to_owned());
         assert!(app.toast.is_some());
         assert_eq!(app.toast.as_ref().unwrap().0, "Done!");
@@ -638,7 +636,7 @@ mod tests {
 
     #[test]
     fn expire_toast_false_before_expiry() {
-        let mut app = App::new(Vec::new(), today(), false);
+        let mut app = App::new(Vec::new(), TEST_TODAY, false);
         app.set_toast("Done!".to_owned());
         assert!(!app.expire_toast());
         assert!(app.toast.is_some());
@@ -646,7 +644,7 @@ mod tests {
 
     #[test]
     fn expire_toast_true_after_expiry() {
-        let mut app = App::new(Vec::new(), today(), false);
+        let mut app = App::new(Vec::new(), TEST_TODAY, false);
         app.toast = Some((
             "old".to_owned(),
             Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
@@ -664,7 +662,7 @@ mod tests {
                 "Buy milk",          // idx 1 — medium urgency, strong match
                 "Drink almond milk", // idx 2 — least urgent, strong match
             ]),
-            today(),
+            TEST_TODAY,
             false,
         );
 
@@ -691,7 +689,7 @@ mod tests {
                 "Buy milk today",    // idx 0 — more urgent
                 "Buy milk tomorrow", // idx 1 — less urgent
             ]),
-            today(),
+            TEST_TODAY,
             false,
         );
 
@@ -709,7 +707,11 @@ mod tests {
 
     #[test]
     fn available_actions_excludes_start_when_task_started() {
-        let app = App::new(make_tasks(&["Buy milk started:2026-03-18"]), today(), false);
+        let app = App::new(
+            make_tasks(&["Buy milk started:2026-03-18"]),
+            TEST_TODAY,
+            false,
+        );
         assert_eq!(
             app.available_actions(),
             vec![TaskAction::MarkDone, TaskAction::Edit],
@@ -718,7 +720,7 @@ mod tests {
 
     #[test]
     fn available_actions_includes_start_when_task_not_started() {
-        let app = App::new(make_tasks(&["Buy milk"]), today(), false);
+        let app = App::new(make_tasks(&["Buy milk"]), TEST_TODAY, false);
         assert_eq!(
             app.available_actions(),
             vec![TaskAction::MarkDone, TaskAction::Edit, TaskAction::Start],
@@ -729,7 +731,7 @@ mod tests {
     fn available_actions_appends_run_command_for_each_backtick_pair() {
         let app = App::new(
             make_tasks(&["Run `ls -la` and `whoami` now"]),
-            today(),
+            TEST_TODAY,
             false,
         );
         assert_eq!(
@@ -801,7 +803,7 @@ mod tests {
 
     #[test]
     fn refilter_single_match_returns_it() {
-        let mut app = App::new(make_tasks(&["Walk the dog", "Buy milk"]), today(), false);
+        let mut app = App::new(make_tasks(&["Walk the dog", "Buy milk"]), TEST_TODAY, false);
         app.query = "milk".to_owned();
         app.refilter();
         assert_eq!(app.visible.len(), 1);

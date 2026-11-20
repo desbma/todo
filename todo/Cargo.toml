@@ -7,7 +7,6 @@ edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
-chrono = { workspace = true }
 clap = { workspace = true }
 copypasta = { workspace = true }
 crossbeam-channel = { workspace = true }
@@ -15,6 +14,7 @@ crossterm = { workspace = true }
 deunicode = { workspace = true }
 fuzzy-matcher = { workspace = true }
 itertools = { workspace = true }
+jiff = { workspace = true }
 log = { workspace = true }
 notify = { workspace = true }
 notify-rust = { workspace = true }

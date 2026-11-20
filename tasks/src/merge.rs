@@ -442,10 +442,7 @@ mod tests {
         assert!(count >= 1);
         let done_tasks = load_tasks_from_path(done.path()).unwrap();
         let task = done_tasks.iter().find(|t| t.text == "task one").unwrap();
-        assert_eq!(
-            task.completed_date(),
-            Some(chrono::NaiveDate::from_ymd_opt(2024, 6, 18).unwrap())
-        );
+        assert_eq!(task.completed_date(), Some(Date::constant(2024, 6, 18)));
     }
 
     #[test]
@@ -460,14 +457,8 @@ mod tests {
         let done_tasks = load_tasks_from_path(done.path()).unwrap();
         assert_eq!(todo_tasks.len(), 1);
         assert_eq!(done_tasks.len(), 1);
-        assert_eq!(
-            todo_tasks[0].due_date(),
-            Some(chrono::NaiveDate::from_ymd_opt(2024, 6, 16).unwrap())
-        );
-        assert_eq!(
-            done_tasks[0].due_date(),
-            Some(chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap())
-        );
+        assert_eq!(todo_tasks[0].due_date(), Some(Date::constant(2024, 6, 16)));
+        assert_eq!(done_tasks[0].due_date(), Some(Date::constant(2024, 6, 15)));
     }
 
     #[test]
@@ -487,10 +478,7 @@ mod tests {
             CreationCompletion::Completed { .. }
         ));
         assert_eq!(todo_tasks.len(), 1);
-        assert_eq!(
-            todo_tasks[0].due_date(),
-            Some(chrono::NaiveDate::from_ymd_opt(2024, 6, 8).unwrap())
-        );
+        assert_eq!(todo_tasks[0].due_date(), Some(Date::constant(2024, 6, 8)));
     }
 
     #[test]
@@ -693,7 +681,7 @@ mod tests {
         assert_eq!(done_tasks.len(), 1);
         assert_eq!(
             done_tasks[0].completed_date(),
-            Some(chrono::NaiveDate::from_ymd_opt(2024, 6, 18).unwrap())
+            Some(Date::constant(2024, 6, 18))
         );
         assert!(done_tasks[0].attributes.iter().any(|(k, _)| k == "due"));
     }

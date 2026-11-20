@@ -6,10 +6,8 @@ use std::{
     io::{self, BufRead as _, BufReader, BufWriter, Read as _, Seek as _, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::LazyLock,
 };
 
-use chrono::Duration;
 use notify::Watcher;
 use tempfile::NamedTempFile;
 
@@ -25,7 +23,7 @@ const UNDO_HISTORY_LEN: usize = 5;
 const DONE_FILE_TASK_COUNT_COMPRESS_THRESHOLD: usize = 2000;
 const DONE_FILE_TASK_COUNT_TARGET: usize = 1000;
 const ZSTD_COMPRESSION_LEVEL: i32 = 19;
-static AUTO_ARCHIVE_COMPLETED_THRESHOLD: LazyLock<Duration> = LazyLock::new(|| Duration::days(2));
+const AUTO_ARCHIVE_COMPLETED_THRESHOLD_DAYS: i32 = 2;
 
 impl TodoFile {
     pub fn new(todo_path: &Path, done_path: &Path) -> anyhow::Result<Self> {
@@ -244,7 +242,7 @@ impl TodoFile {
         let to_archive: Vec<_> = tasks
             .extract_if(.., |task| match task.status {
                 CreationCompletion::Completed { completed, .. } => {
-                    (today - completed) >= *AUTO_ARCHIVE_COMPLETED_THRESHOLD
+                    (today - completed).get_days() >= AUTO_ARCHIVE_COMPLETED_THRESHOLD_DAYS
                 }
                 CreationCompletion::Pending { .. } => false,
             })
@@ -339,12 +337,7 @@ impl TodoFile {
                             && t.is_same_recurring(t2)
                     })
             })
-            .map(|t| {
-                let CreationCompletion::Completed { completed, .. } = t.status else {
-                    unreachable!()
-                };
-                t.recur(completed).unwrap()
-            })
+            .filter_map(|t| t.recur(t.completed_date()?))
             .collect();
 
         let new_task_count = new_tasks.len();
@@ -510,6 +503,7 @@ impl TodoFile {
 #[cfg(test)]
 #[expect(clippy::shadow_unrelated)]
 mod tests {
+    use jiff::civil::date;
     use tempfile::NamedTempFile;
 
     use super::*;
@@ -557,10 +551,6 @@ mod tests {
                 }
             ]
         );
-    }
-
-    fn date(y: i32, m: u32, d: u32) -> Date {
-        Date::from_ymd_opt(y, m, d).unwrap()
     }
 
     fn todotxtfiles_with_done(
@@ -919,6 +909,14 @@ mod tests {
     #[test]
     fn auto_recur_no_recurring_tasks() {
         let mut tasks: Vec<Task> = vec!["plain task".parse().unwrap()];
+        let count = TodoFile::auto_recur(&mut tasks);
+        assert_eq!(count, 0);
+        assert_eq!(tasks.len(), 1);
+    }
+
+    #[test]
+    fn auto_recur_skips_task_without_parseable_anchor() {
+        let mut tasks: Vec<Task> = vec!["x 2024-06-15 task due:soon rec:1w".parse().unwrap()];
         let count = TodoFile::auto_recur(&mut tasks);
         assert_eq!(count, 0);
         assert_eq!(tasks.len(), 1);
